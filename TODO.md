@@ -1,0 +1,13 @@
+# Résultats à livrer
+
+- [x] **Connexion et espace privé** — L’application présente une page d’authentification/connexion avant le carnet ; elle utilise l’authentification réelle Manus OAuth fournie par le projet, conserve la session de manière compatible avec l’aperçu intégré HTTPS, protège toutes les données financières et n’autorise chaque utilisateur à voir et modifier que son propre carnet. Aucune fausse session ou connexion de démonstration n’est créée.
+
+- [x] **Carnet des revenus, besoins et dépenses** — L’utilisateur peut enregistrer des entrées financières (revenus) et des besoins/dépenses avec montants, libellés et dates ; il peut les parcourir chronologiquement. Les montants sont gérés avec une précision décimale comptable (centimes entiers en stockage), les revenus et sorties sont affichés distinctement et les entrées affichées proviennent de données persistantes.
+
+- [x] **Dettes, paiements et échéances** — L’utilisateur peut inscrire une dette, son créancier/libellé, montant initial et échéance, voir le solde encore dû et enregistrer un remboursement. Une dette nouvellement constatée est un passif, pas une sortie de trésorerie ; le remboursement est une sortie qui diminue la dette et n’est pas compté deux fois. L’application affiche les échéances dépassées, celles du jour et celles des sept prochains jours dans le carnet.
+
+- [x] **Résumé et règle de 70 % avec réserve** — Pour le mois courant, l’application montre les revenus enregistrés, les dépenses/règlements réellement payés, le disponible estimé, le plafond de sorties à 70 % des revenus mensuels avant le dernier jour du mois, les sorties consommées et le montant encore dépensable dans le plafond. Avant la fin du mois, toute nouvelle dépense ou tout remboursement qui dépasserait la limite est refusé avec une explication. Le montant au-delà du plafond reste protégé jusqu’à la fin du mois. Le jour de fin de mois, la restriction pré-mensuelle cesse.
+
+- [x] **Suggestions après une entrée de revenu** — À chaque nouveau revenu du mois courant, l’application propose une répartition indicative chiffrée : réserve protégée, montants plafonnés pour les dettes échéant sous sept jours et reliquat orienté vers les besoins essentiels ou autres dettes. Les montants sont calculés après prise en compte des dépenses déjà enregistrées ; aucun mouvement n’est exécuté sans action de l’utilisateur.
+
+- [x] **Expérience française et mobile** — Le produit s’intitule « MASIS carnet de dépenses », est rédigé en français, comprend une page carnet soignée, responsive et utilisable sur téléphone, et distingue visuellement revenus, dépenses, passifs, réserves et échéances. La saisie est manuelle, sans accès bancaire ni promesse de notification externe.
