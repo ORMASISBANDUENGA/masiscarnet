@@ -2,7 +2,7 @@
 
 ## Produit et principes comptables
 
-Application privée, en français, pour suivre manuellement les revenus, dépenses/besoins et dettes d’un utilisateur authentifié par Manus OAuth. Le carnet est conservé en base et toutes les lectures/écritures sont filtrées par l’identifiant utilisateur authentifié.
+Application privée, avec interfaces en français et en anglais, pour suivre manuellement les revenus, dépenses/besoins et dettes d’un utilisateur authentifié par un compte MASIS (e-mail et mot de passe). Le carnet est conservé en base et toutes les lectures/écritures sont filtrées par l’identifiant utilisateur authentifié.
 
 Les montants sont saisis en unités monétaires avec deux décimales et conservés en centimes entiers. Le solde de trésorerie estimé est : revenus enregistrés moins dépenses payées (dont remboursements de dette). Une nouvelle dette augmente un passif et n’est pas une dépense ni un revenu. Lors d’un remboursement, le paiement est enregistré comme sortie, et il réduit le solde dû de la dette. Une dépense de besoin est enregistrée au moment où elle est payée ; aucun engagement non payé n’est inclus dans les sorties effectives.
 
@@ -12,14 +12,17 @@ Les rappels d’échéance sont des alertes internes visibles au tableau de bord
 
 ## Architecture
 
-- `drizzle/schema.ts` : tables additives `ledgerEntries` et `debts`, montants en centimes, dates calendrier, propriétaire par utilisateur.
-- `drizzle/0001_masis_ledger.sql` : migration additive, sans changement/destruction de table existante.
-- `server/routers.ts` : procédures tRPC protégées pour résumé/liste, ajout de revenu/dépense, ajout de dette et remboursement. Les opérations réservent leurs validations au serveur et imposent la propriété du carnet.
-- `client/src/pages/Home.tsx` : état de connexion réel via le hook fourni, tableau de bord responsive, formulaires et propositions à partir des données serveur.
-- `client/src/index.css` et `client/index.html` : identité visuelle éditoriale, mobile-first, métadonnées françaises.
+- `drizzle/schema.ts` : tables financières `ledgerEntries` et `debts`, plus `masisCredentials` et `masisSessions`; les migrations de compte sont additives et ne modifient pas les écritures financières existantes.
+- `drizzle/0001_lush_madripoor.sql` et `drizzle/0002_empty_nicolaos.sql` : migrations des écritures/dettes, puis identifiants/sessions MASIS.
+- `server/passwords.ts` et `server/_core/masis-auth.ts` : hachage scrypt, sessions opaques hashées, cookies et délais d’expiration.
+- `server/_core/context.ts` et `server/_core/trpc.ts` : résolution de session MASIS, protections CSRF et accès protégé.
+- `server/routers.ts` : inscription, connexion, déconnexion, changement de mot de passe, tableau financier et validations de propriété.
+- `client/src/pages/Home.tsx` : connexion/inscription MASIS, fenêtres dédiées, menu « + », réglages, tableau de bord, saisie et propositions.
+- `client/src/lib/masis-i18n.ts` et `client/src/contexts/ThemeContext.tsx` : préférence français/anglais et thème clair/sombre persistants.
+- `client/src/index.css` et `client/index.html` : identité visuelle éditoriale, responsive, mode sombre et métadonnées françaises.
 - `public/manus-routes.json` : manifeste des routes web.
 
-Le serveur existant Express/tRPC sert l’application React sur le port 3000. La base MySQL gérée persiste les données. L’authentification reste Manus OAuth de l’amorce ; session `webdev_app_session` et cookie compatible avec l’aperçu HTTPS intégré. Pas d’intégration bancaire ni de mots de passe locaux.
+Le serveur existant Express/tRPC sert l’application React sur le port 3000. La base MySQL gérée persiste les données et les sessions MASIS. Le mot de passe scrypt ne quitte jamais le serveur; le jeton de session brut n’est remis qu’au cookie sécurisé, et seul son hash est stocké. Chaque mutation vérifie un jeton CSRF double-submit. Aucun endpoint de connexion OAuth Manus n’est enregistré. Pas d’intégration bancaire ni de notification externe.
 
 ## Direction artistique
 

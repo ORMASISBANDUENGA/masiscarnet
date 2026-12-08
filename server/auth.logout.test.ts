@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { appRouter } from "./routers";
-import { COOKIE_NAME } from "../shared/const";
+import { MASIS_SESSION_COOKIE } from "./_core/masis-auth";
 import type { TrpcContext } from "./_core/context";
 
 type CookieCall = {
@@ -10,15 +10,19 @@ type CookieCall = {
 
 type AuthenticatedUser = NonNullable<TrpcContext["user"]>;
 
-function createAuthContext(): { ctx: TrpcContext; clearedCookies: CookieCall[] } {
+function createAuthContext(): {
+  ctx: TrpcContext;
+  clearedCookies: CookieCall[];
+} {
   const clearedCookies: CookieCall[] = [];
+  const csrfToken = "A".repeat(43);
 
   const user: AuthenticatedUser = {
     id: 1,
     openId: "sample-user",
     email: "sample@example.com",
     name: "Sample User",
-    loginMethod: "manus",
+    loginMethod: "masis",
     role: "user",
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -27,10 +31,14 @@ function createAuthContext(): { ctx: TrpcContext; clearedCookies: CookieCall[] }
 
   const ctx: TrpcContext = {
     user,
+    sessionTokenHash: null,
     req: {
       protocol: "https",
-      headers: {},
-    } as TrpcContext["req"],
+      headers: {
+        cookie: `__Host-masis_csrf=${csrfToken}`,
+        "x-masis-csrf": csrfToken,
+      },
+    } as unknown as TrpcContext["req"],
     res: {
       clearCookie: (name: string, options: Record<string, unknown>) => {
         clearedCookies.push({ name, options });
@@ -50,13 +58,21 @@ describe("auth.logout", () => {
 
     expect(result).toEqual({ success: true });
     expect(clearedCookies).toHaveLength(1);
-    expect(clearedCookies[0]?.name).toBe(COOKIE_NAME);
+    expect(clearedCookies[0]?.name).toBe(MASIS_SESSION_COOKIE);
     expect(clearedCookies[0]?.options).toMatchObject({
-      maxAge: -1,
       secure: true,
       sameSite: "none",
       httpOnly: true,
       path: "/",
+    });
+  });
+
+  it("rejects a mutation when the double-submit CSRF token does not match", async () => {
+    const { ctx } = createAuthContext();
+    ctx.req.headers["x-masis-csrf"] = "B".repeat(43);
+    const caller = appRouter.createCaller(ctx);
+    await expect(caller.auth.logout()).rejects.toMatchObject({
+      code: "FORBIDDEN",
     });
   });
 });

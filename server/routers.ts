@@ -1,11 +1,26 @@
 import { and, desc, eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { COOKIE_NAME } from "@shared/const";
-import { getSessionCookieOptions } from "./_core/cookies";
+import {
+  budgetPlanItems,
+  budgetPlans,
+  masisCredentials,
+  masisSessions,
+  debts,
+  ledgerEntries,
+  users,
+} from "../drizzle/schema";
+import { hashPassword, verifyPassword } from "./passwords";
+import {
+  clearSessionCookie,
+  createSessionToken,
+  hashSessionToken,
+  MASIS_SESSION_TTL_MS,
+  setSessionCookie,
+} from "./_core/masis-auth";
 import { systemRouter } from "./_core/systemRouter";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
-import { debts, ledgerEntries, users } from "../drizzle/schema";
 import { TRPCError } from "@trpc/server";
 
 const amountSchema = z
@@ -89,9 +104,173 @@ export const appRouter = router({
   system: systemRouter,
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user),
-    logout: publicProcedure.mutation(({ ctx }) => {
-      const cookieOptions = getSessionCookieOptions(ctx.req);
-      ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+    signup: publicProcedure
+      .input(
+        z.object({
+          name: z.string().trim().min(1).max(120),
+          email: z
+            .string()
+            .trim()
+            .email()
+            .max(320)
+            .transform(value => value.toLowerCase()),
+          password: z.string().min(10).max(256),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const db = requireDb(await getDb());
+        const [existing] = await db
+          .select({ userId: masisCredentials.userId })
+          .from(masisCredentials)
+          .where(eq(masisCredentials.email, input.email))
+          .limit(1);
+        if (existing)
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "Un compte MASIS utilise déjà cette adresse e-mail.",
+          });
+
+        const passwordHash = await hashPassword(input.password);
+        let userId: number;
+        try {
+          userId = await db.transaction(async tx => {
+            const [createdUser] = await tx
+              .insert(users)
+              .values({
+                openId: `masis:${randomUUID()}`,
+                name: input.name,
+                email: input.email,
+                loginMethod: "masis",
+                lastSignedIn: new Date(),
+              })
+              .$returningId();
+            if (!createdUser?.id) throw new Error("User id was not returned");
+            await tx.insert(masisCredentials).values({
+              userId: createdUser.id,
+              email: input.email,
+              passwordHash,
+            });
+            return createdUser.id;
+          });
+        } catch (error) {
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "ER_DUP_ENTRY"
+          )
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "Un compte MASIS utilise déjà cette adresse e-mail.",
+            });
+          throw error;
+        }
+        const token = createSessionToken();
+        await db.insert(masisSessions).values({
+          userId,
+          tokenHash: hashSessionToken(token),
+          expiresAt: new Date(Date.now() + MASIS_SESSION_TTL_MS),
+        });
+        setSessionCookie(ctx.res, token);
+        return { success: true } as const;
+      }),
+    login: publicProcedure
+      .input(
+        z.object({
+          email: z
+            .string()
+            .trim()
+            .email()
+            .max(320)
+            .transform(value => value.toLowerCase()),
+          password: z.string().min(1).max(256),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const db = requireDb(await getDb());
+        const [account] = await db
+          .select({ user: users, passwordHash: masisCredentials.passwordHash })
+          .from(masisCredentials)
+          .innerJoin(users, eq(masisCredentials.userId, users.id))
+          .where(eq(masisCredentials.email, input.email))
+          .limit(1);
+        if (
+          !account ||
+          !(await verifyPassword(input.password, account.passwordHash))
+        )
+          throw new TRPCError({
+            code: "UNAUTHORIZED",
+            message: "Adresse e-mail ou mot de passe incorrect.",
+          });
+
+        const token = createSessionToken();
+        await db.transaction(async tx => {
+          await tx
+            .update(users)
+            .set({ lastSignedIn: new Date() })
+            .where(eq(users.id, account.user.id));
+          await tx.insert(masisSessions).values({
+            userId: account.user.id,
+            tokenHash: hashSessionToken(token),
+            expiresAt: new Date(Date.now() + MASIS_SESSION_TTL_MS),
+          });
+        });
+        setSessionCookie(ctx.res, token);
+        return { success: true } as const;
+      }),
+    changePassword: protectedProcedure
+      .input(
+        z.object({
+          currentPassword: z.string().min(1).max(256),
+          newPassword: z.string().min(10).max(256),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const db = requireDb(await getDb());
+        const [credential] = await db
+          .select({ passwordHash: masisCredentials.passwordHash })
+          .from(masisCredentials)
+          .where(eq(masisCredentials.userId, ctx.user.id))
+          .limit(1);
+        if (
+          !credential ||
+          !(await verifyPassword(
+            input.currentPassword,
+            credential.passwordHash
+          ))
+        )
+          throw new TRPCError({
+            code: "UNAUTHORIZED",
+            message: "Le mot de passe actuel est incorrect.",
+          });
+
+        const newHash = await hashPassword(input.newPassword);
+        const token = createSessionToken();
+        await db.transaction(async tx => {
+          await tx
+            .update(masisCredentials)
+            .set({ passwordHash: newHash })
+            .where(eq(masisCredentials.userId, ctx.user.id));
+          await tx
+            .delete(masisSessions)
+            .where(eq(masisSessions.userId, ctx.user.id));
+          await tx.insert(masisSessions).values({
+            userId: ctx.user.id,
+            tokenHash: hashSessionToken(token),
+            expiresAt: new Date(Date.now() + MASIS_SESSION_TTL_MS),
+          });
+        });
+        setSessionCookie(ctx.res, token);
+        return { success: true } as const;
+      }),
+    logout: publicProcedure.mutation(async ({ ctx }) => {
+      const db = await getDb();
+      if (db && ctx.sessionTokenHash) {
+        await db
+          .delete(masisSessions)
+          .where(eq(masisSessions.tokenHash, ctx.sessionTokenHash));
+      }
+      clearSessionCookie(ctx.res);
       return { success: true } as const;
     }),
   }),
@@ -232,6 +411,19 @@ export const appRouter = router({
                 suggestedPaymentCents,
               };
             });
+          const matchingPlan = (
+            await tx
+              .select()
+              .from(budgetPlans)
+              .where(and(eq(budgetPlans.userId, ctx.user.id), eq(budgetPlans.monthKey, input.date.slice(0, 7))))
+              .limit(1)
+          )[0];
+          const plannedItems = matchingPlan
+            ? await tx
+                .select()
+                .from(budgetPlanItems)
+                .where(eq(budgetPlanItems.planId, matchingPlan.id))
+            : [];
           return {
             budget,
             proposal:
@@ -248,6 +440,23 @@ export const appRouter = router({
                     availableWithinLimitCents: budget.spendableCents,
                     unspentIncomeCents: Math.max(0, unspentIncomeThisMonth),
                     debtSuggestions,
+                    plannedItems: plannedItems
+                      .slice()
+                      .sort((a, b) => {
+                        if (a.kind !== b.kind) return a.kind === "debt" ? -1 : 1;
+                        if (a.kind === "debt" && b.kind === "debt") {
+                          const dueA = debtRows.find(debt => debt.id === a.debtId)?.dueDate ?? "9999-12-31";
+                          const dueB = debtRows.find(debt => debt.id === b.debtId)?.dueDate ?? "9999-12-31";
+                          if (dueA !== dueB) return dueA.localeCompare(dueB);
+                        }
+                        return a.priority - b.priority;
+                      })
+                      .map(item => ({
+                        kind: item.kind,
+                        label: item.label,
+                        amountCents: item.amountCents,
+                        debtId: item.debtId,
+                      })),
                     needsSuggestionCents: amountForDueDebts,
                   }
                 : null,
@@ -381,6 +590,95 @@ export const appRouter = router({
           });
           return { success: true, remainingCents: remaining - input.amount };
         });
+      }),
+    getBudgetPlan: protectedProcedure
+      .input(z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }))
+      .query(async ({ ctx, input }) => {
+        const db = requireDb(await getDb());
+        const plan = (
+          await db
+            .select()
+            .from(budgetPlans)
+            .where(
+              and(
+                eq(budgetPlans.userId, ctx.user.id),
+                eq(budgetPlans.monthKey, input.month)
+              )
+            )
+            .limit(1)
+        )[0];
+        if (!plan) return null;
+        const items = await db
+          .select()
+          .from(budgetPlanItems)
+          .where(eq(budgetPlanItems.planId, plan.id));
+        return { ...plan, items };
+      }),
+    saveBudgetPlan: protectedProcedure
+      .input(
+        z.object({
+          month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+          expectedIncome: amountSchema,
+          items: z.array(
+            z.object({
+              kind: z.enum(["need", "debt"]),
+              label: labelSchema,
+              amount: amountSchema,
+              debtId: z.number().int().positive().nullable(),
+            })
+          ).max(100),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const allocatedCents = input.items.reduce((total, item) => total + item.amount, 0);
+        const spendingLimit = Math.floor(input.expectedIncome * 0.7);
+        if (input.items.some(item => item.kind === "debt" ? item.debtId === null : item.debtId !== null))
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Associez chaque remboursement à une dette enregistrée." });
+        if (allocatedCents > spendingLimit)
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Le budget prévu dépasse 70 % du salaire estimé; gardez 30 % en réserve.",
+          });
+        const db = requireDb(await getDb());
+        await db.transaction(async tx => {
+          const debtIds = input.items
+            .filter(item => item.kind === "debt" && item.debtId !== null)
+            .map(item => item.debtId as number);
+          if (debtIds.length) {
+            const ownedDebts = await tx
+              .select({ id: debts.id })
+              .from(debts)
+              .where(and(eq(debts.userId, ctx.user.id)));
+            const allowed = new Set(ownedDebts.map(debt => debt.id));
+            if (debtIds.some(id => !allowed.has(id)))
+              throw new TRPCError({ code: "NOT_FOUND", message: "Une dette sélectionnée est introuvable." });
+          }
+          await tx
+            .insert(budgetPlans)
+            .values({ userId: ctx.user.id, monthKey: input.month, expectedIncomeCents: input.expectedIncome })
+            .onDuplicateKeyUpdate({ set: { expectedIncomeCents: input.expectedIncome, updatedAt: new Date() } });
+          const plan = (
+            await tx
+              .select()
+              .from(budgetPlans)
+              .where(and(eq(budgetPlans.userId, ctx.user.id), eq(budgetPlans.monthKey, input.month)))
+              .limit(1)
+          )[0];
+          if (!plan) throw new Error("Budget plan was not returned");
+          await tx.delete(budgetPlanItems).where(eq(budgetPlanItems.planId, plan.id));
+          if (input.items.length)
+            await tx.insert(budgetPlanItems).values(
+              input.items.map((item, priority) => ({
+                planId: plan.id,
+                kind: item.kind,
+                label: item.label,
+                amountCents: item.amount,
+                debtId: item.debtId,
+                priority,
+              }))
+            );
+        });
+        return { success: true, allocatedCents, reserveCents: input.expectedIncome - allocatedCents };
       }),
   }),
 });

@@ -4,6 +4,7 @@ import {
   mysqlTable,
   text,
   timestamp,
+  uniqueIndex,
   varchar,
 } from "drizzle-orm/mysql-core";
 
@@ -17,6 +18,54 @@ export const users = mysqlTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
+});
+
+export const masisCredentials = mysqlTable("masis_credentials", {
+  userId: int("userId")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  email: varchar("email", { length: 320 }).notNull().unique(),
+  passwordHash: varchar("passwordHash", { length: 255 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const masisSessions = mysqlTable("masis_sessions", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  tokenHash: varchar("tokenHash", { length: 64 }).notNull().unique(),
+  expiresAt: timestamp("expiresAt").notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export const budgetPlans = mysqlTable(
+  "masis_budget_plans",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    monthKey: varchar("monthKey", { length: 7 }).notNull(),
+    expectedIncomeCents: int("expectedIncomeCents").notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [uniqueIndex("masis_budget_plans_user_month").on(table.userId, table.monthKey)]
+);
+
+export const budgetPlanItems = mysqlTable("masis_budget_plan_items", {
+  id: int("id").autoincrement().primaryKey(),
+  planId: int("planId")
+    .notNull()
+    .references(() => budgetPlans.id, { onDelete: "cascade" }),
+  kind: mysqlEnum("kind", ["need", "debt"]).notNull(),
+  label: varchar("label", { length: 160 }).notNull(),
+  amountCents: int("amountCents").notNull(),
+  debtId: int("debtId").references(() => debts.id, { onDelete: "set null" }),
+  priority: int("priority").notNull().default(0),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 
 export const debts = mysqlTable("masis_debts", {
